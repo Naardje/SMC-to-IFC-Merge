@@ -71,6 +71,10 @@ class SmcModel:
     original_path: str | None = None  # original file name according to metadata
     matrix: list = field(default_factory=identity)  # 4x4, translation in metres
     transform_source: str = "none (identity)"
+    short_name: str | None = None  # Solibri short code ('A', 'B', ...)
+    categories: list[str] = field(default_factory=list)
+    schema: str | None = None
+    ifc_header_name: str | None = None
 
     @property
     def source_label(self):
@@ -227,7 +231,31 @@ def _xml_name(el):
 # --------------------------------------------------------------------------- #
 #  public API
 # --------------------------------------------------------------------------- #
-def read_smc(path: str) -> list[SmcModel]:
+def read_smc(path: str, log=None) -> list[SmcModel]:
+    from smc_java import is_java_smc, read_java_smc
+
+    entry = is_java_smc(path)
+    if entry is not None:
+        return read_java_smc(path, entry, SmcModel, log=log)
+    return _read_zip_smc(path)
+
+
+def relocate_ifcs(models: list[SmcModel], folder: str) -> int:
+    """Look for missing IFCs (by original file name) in `folder`. Returns count found."""
+    from smc_java import resolve_ifc
+
+    found = 0
+    for m in models:
+        if m.entry or (m.external_path and os.path.isfile(m.external_path)):
+            continue
+        p = resolve_ifc(m.original_path, [folder])
+        if p:
+            m.external_path = p
+            found += 1
+    return found
+
+
+def _read_zip_smc(path: str) -> list[SmcModel]:
     if not zipfile.is_zipfile(path):
         raise SmcError(
             "This SMC file is not a ZIP container; this format is not recognised "
@@ -350,7 +378,8 @@ def inspect_smc(path: str, max_snippet=1500) -> str:
         out.append("")
         out.append("== Text files (snippets / lines with placement keywords) ==")
         for info in zf.infolist():
-            if info.is_dir() or _is_ifc_payload(zf, info) or not _is_text(zf, info):
+            if (info.is_dir() or info.file_size > 5_000_000 or _is_ifc_payload(zf, info)
+                    or not _is_text(zf, info)):
                 continue
             text = zf.read(info).decode("utf-8", "replace")
             out.append(f"--- {info.filename} ---")
@@ -364,8 +393,10 @@ def inspect_smc(path: str, max_snippet=1500) -> str:
     try:
         for m in read_smc(path):
             x, y, z, rz = xyz_rz_from_matrix(m.matrix)
-            out.append(f"{'/'.join(m.group + [m.name])}: {m.source_label}  "
-                       f"pos=({x:.3f},{y:.3f},{z:.3f}) rz={rz:.3f}  [{m.transform_source}]")
+            out.append(f"[{m.short_name or '-'}] {'/'.join(m.group + [m.name])}: {m.source_label}")
+            out.append(f"      original path: {m.original_path}  schema: {m.schema}")
+            out.append(f"      pos (m)=({x:.3f},{y:.3f},{z:.3f}) rz={rz:.3f}  [{m.transform_source}]")
+            out.append("      matrix: " + " | ".join(" ".join(f"{v:.6g}" for v in row) for row in m.matrix))
     except Exception as exc:  # noqa: BLE001
         out.append(f"Error: {exc}")
     return "\n".join(out)
