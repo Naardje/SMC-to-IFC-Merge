@@ -32,9 +32,16 @@ from smc_java import (annotations, get, jlist, jstr, matrix16, num, prop_value,
 M_TO_MM = 1000.0
 IDENTITY = np.eye(4)
 
-# Solibri ParametricProfileTypes ordinals that were identified
-PROFILE_RECTANGLE = 7   # params: XDim, YDim
-PROFILE_CIRCLE = 10     # params: Radius
+# Solibri ParametricProfileTypes ordinals that were identified. Where the profile
+# corresponds to an IFC parameterized profile, the parameters follow the IFC
+# attribute order and the profile transform is the IFC Position.
+PROFILE_I = 1           # IfcIShapeProfileDef: OverallWidth, OverallDepth, WebThickness, FlangeThickness, FilletRadius, ...
+PROFILE_TRAPEZIUM = 4   # IfcTrapeziumProfileDef: BottomXDim, TopXDim, YDim, TopXOffset
+PROFILE_LANGLE = 5      # IfcLShapeProfileDef: Depth, Width, Thickness, FilletRadius, EdgeRadius, LegSlope
+PROFILE_RECTANGLE = 7   # IfcRectangleProfileDef: XDim, YDim
+PROFILE_RECT_HOLLOW = 8  # IfcRectangleHollowProfileDef: XDim, YDim, WallThickness, InnerFilletRadius, OuterFilletRadius
+PROFILE_CIRCLE = 10     # IfcCircleProfileDef: Radius
+PROFILE_CIRCLE_HOLLOW = 11  # IfcCircleHollowProfileDef: Radius, WallThickness
 PROFILE_STEPPED = 16    # params: YDim, XDim, TopXDim, LeftHeight, RightHeight, ..., TopXOffset (index 9)
 PROFILE_L = 17          # params: YDim, XDim, LegXDim, LegYDim
 # orientation of the L-shaped / stepped outlines: (mirror x, mirror y, swap heights).
@@ -118,6 +125,7 @@ class Exporter:
         self.world_cache = {}
         self.model_override = {}  # id(model CoordinateSystem) -> 4x4 (mm)
         self.styles = {}
+        self.styled = set()
         self.materials = {}
         self.material_rels = {}
         self.types = {}
@@ -212,11 +220,21 @@ class Exporter:
         return self.f.createIfcLocalPlacement(relative_to, self.axis3d(t))
 
     # -------------------------------------------------------------- geometry
-    def emit(self, g, t_el_inv, t_parent):
+    def emit(self, g, t_el_inv, t_parent, own_frame=True):
         """IFC solid for Solibri geometry g. t_parent: frame of the parent geometry
-        (in element coordinates). Returns (item, representation type) or (None, None)."""
-        frame_cs = prop_value(get(g, "origin"))
-        t = t_el_inv @ self.world(frame_cs) if frame_cs is not None else t_parent
+        (in element coordinates). A geometry is placed by its `origin` coordinate
+        system followed by its own `matrix` (not for half spaces). The source of a mapped geometry is
+        drawn in the frame of the mapping (own_frame=False).
+        Returns (item, representation type) or (None, None); item can be a list."""
+        t = t_parent
+        if own_frame:
+            frame_cs = prop_value(get(g, "origin"))
+            if frame_cs is not None:
+                t = t_el_inv @ self.world(frame_cs)
+            # a half space's matrix only restates its plane (pt + normal)
+            local = None if short_cls(g) in ("Halfspace", "BoundedHalfspace") else matrix16(get(g, "matrix"))
+            if local is not None:
+                t = t @ _np(local)
         kind = short_cls(g)
         if kind == "Extrusion":
             return self.extrusion(g, t)
@@ -227,11 +245,16 @@ class Exporter:
             if src is None:
                 self.warn("mapped", "mapped geometry without source skipped")
                 return None, None
-            return self.emit(src, IDENTITY, t)  # source coordinates are relative to the mapping frame
+            return self.emit(src, t_el_inv, t, own_frame=False)
         if kind == "BoundaryRepresentation":
             return self.brep(g, t)
         if kind in ("Halfspace", "BoundedHalfspace"):
             return self.halfspace(g, t), "CSG"
+        if kind == "MultiGeometry":
+            return self.multi(g, t_el_inv, t)
+        if get(g, "vertices") is not None and get(g, "strips") is not None:
+            self.warn("mesh:" + kind, f"geometry type {kind} exported as its stored mesh")
+            return self.brep(g, t)
         self.warn("geom:" + kind, f"geometry type {kind} not supported yet - skipped")
         return None, None
 
@@ -253,13 +276,46 @@ class Exporter:
             f.createIfcCartesianPoint((float(tm[0, 3]), float(tm[1, 3]))),
             f.createIfcDirection((float(tm[0, 0]), float(tm[1, 0]))))
         mirrored = np.linalg.det(tm[:2, :2]) < 0
+        def pos_or_none(v):
+            return float(v) if v is not None and v > 0 else None
+
         if ordinal == PROFILE_CIRCLE:
             return f.createIfcCircleProfileDef("AREA", None, pos2d, prm[0]), prm[0]
+        # profiles that are symmetric about both axes: a mirroring changes nothing
+        if ordinal == PROFILE_I:
+            attrs = dict(OverallWidth=prm[0], OverallDepth=prm[1], WebThickness=prm[2],
+                         FlangeThickness=prm[3], FilletRadius=pos_or_none(prm[4]))
+            if self.schema != "IFC2X3":
+                attrs.update(FlangeEdgeRadius=pos_or_none(prm[5]), FlangeSlope=pos_or_none(prm[6]))
+            return f.create_entity("IfcIShapeProfileDef", ProfileType="AREA", Position=pos2d, **attrs), None
+        if ordinal == PROFILE_RECT_HOLLOW:
+            return f.create_entity("IfcRectangleHollowProfileDef", ProfileType="AREA", Position=pos2d,
+                                   XDim=prm[0], YDim=prm[1], WallThickness=prm[2],
+                                   InnerFilletRadius=pos_or_none(prm[3]),
+                                   OuterFilletRadius=pos_or_none(prm[4])), None
+        if ordinal == PROFILE_CIRCLE_HOLLOW:
+            return f.create_entity("IfcCircleHollowProfileDef", ProfileType="AREA", Position=pos2d,
+                                   Radius=prm[0], WallThickness=prm[1]), None
+        if ordinal == PROFILE_LANGLE and not mirrored:
+            attrs = dict(Depth=prm[0], Width=pos_or_none(prm[1]), Thickness=prm[2],
+                         FilletRadius=pos_or_none(prm[3]), EdgeRadius=pos_or_none(prm[4]))
+            return f.create_entity("IfcLShapeProfileDef", ProfileType="AREA", Position=pos2d, **attrs), None
+        if ordinal == PROFILE_TRAPEZIUM and not mirrored:
+            return f.create_entity("IfcTrapeziumProfileDef", ProfileType="AREA", Position=pos2d,
+                                   BottomXDim=prm[0], TopXDim=prm[1], YDim=prm[2],
+                                   TopXOffset=prm[3]), None
         if ordinal == PROFILE_RECTANGLE and not mirrored:
             return f.createIfcRectangleProfileDef("AREA", None, pos2d, prm[0], prm[1]), None
         if ordinal == PROFILE_RECTANGLE:
             x, y = prm[0] / 2, prm[1] / 2
             pts = [(-x, -y), (x, -y), (x, y), (-x, y)]
+        elif ordinal == PROFILE_LANGLE:  # mirrored: as polygon (fillets ignored)
+            D, W, t = prm[0], prm[1] or prm[0], prm[2]
+            x0, y0 = -W / 2, -D / 2
+            pts = [(x0, y0), (x0 + W, y0), (x0 + W, y0 + t), (x0 + t, y0 + t), (x0 + t, y0 + D), (x0, y0 + D)]
+        elif ordinal == PROFILE_TRAPEZIUM:  # mirrored: as polygon
+            B, T, Y, o = prm[0], prm[1], prm[2], prm[3] or 0.0
+            pts = [(-B / 2, -Y / 2), (B / 2, -Y / 2), (-B / 2 + o + T, Y / 2), (-B / 2 + o, Y / 2)]
         elif ordinal == PROFILE_L:
             Y, X, lx, ly = prm[0], prm[1], prm[2], prm[3]
             variant = L_VARIANT
@@ -354,11 +410,44 @@ class Exporter:
             return f.createIfcPolygonalBoundedHalfSpace(plane, False, place, self.polyline2d(pts2d))
         return f.createIfcHalfSpaceSolid(plane, False)
 
+    def multi(self, g, t_el_inv, t):
+        """MultiGeometry: one solid per part (a list); its stored triangle mesh when
+        no part can be written."""
+        items, kinds = [], set()
+        fallback_mat = prop_value(get(g, "material")) or get(g, "importedMaterialInfo")
+        for sub in jlist(get(g, "geometries")) or jlist(get(g, "children")):
+            if not short_cls(sub):
+                continue
+            item, kind = self.emit(sub, t_el_inv, t)
+            if item is None:
+                continue
+            sub_items = item if isinstance(item, list) else [item]
+            mat = prop_value(get(sub, "material")) or get(sub, "importedMaterialInfo") or fallback_mat
+            for it in sub_items:
+                self.style(it, mat)
+            items.extend(sub_items)
+            kinds.add(kind)
+        if items:
+            return items, (kinds.pop() if len(kinds) == 1 else "SolidModel")
+        if get(g, "vertices") is not None:
+            return self.brep(g, t)
+        return None, None
+
+    def _single(self, item):
+        """One solid from an item or a list of items (union)."""
+        if not isinstance(item, list):
+            return item
+        out = item[0] if item else None
+        for other in item[1:]:
+            out = self.f.createIfcBooleanResult("UNION", out, other)
+        return out
+
     def csg(self, g, t_el_inv, t):
         op = short_cls(get(g, "operation"))
         a, _ = self.emit(get(g, "child1"), t_el_inv, t)
         t2 = t @ _np(tm_matrix(get(g, "child2Transformation")))
         b, _ = self.emit(get(g, "child2"), t_el_inv, t2)
+        a, b = self._single(a), self._single(b)
         if a is None:
             return None, None
         if b is None:
@@ -402,8 +491,9 @@ class Exporter:
         return f.createIfcFacetedBrep(f.createIfcClosedShell(faces)), "Brep"
 
     def style(self, item, material_info):
-        if material_info is None or item is None:
+        if material_info is None or item is None or item.id() in self.styled:
             return
+        self.styled.add(item.id())
         f = self.f
         rgb = tuple(round(float(num(get(material_info, k)) or 0.0), 4) for k in ("red", "green", "blue"))
         transparency = round(float(num(get(material_info, "transparency")) or 0.0), 4)
@@ -436,8 +526,9 @@ class Exporter:
             if item is None:
                 continue
             mat = prop_value(get(g, "material")) or get(g, "importedMaterialInfo")
-            self.style(item, mat)
-            items.append(item)
+            for it in (item if isinstance(item, list) else [item]):
+                self.style(it, mat)
+                items.append(it)
             kinds.add(kind)
         if not items:
             return None
@@ -468,12 +559,16 @@ class Exporter:
             return f.create_entity("IfcReal", raw)
         return f.create_entity("IfcLabel", str(raw))
 
-    def psets(self, obj, product):
+    def property_definitions(self, obj):
+        """IfcPropertySet / IfcElementQuantity entities for the property sets of obj."""
+        defs = []
         for pset_name, props in property_sets(obj).items():
             if not pset_name or pset_name in SKIP_PSETS:
                 continue
             if pset_name in QUANTITY_PSETS:
-                self.quantities(pset_name, props, product)
+                q = self.quantities(pset_name, props)
+                if q is not None:
+                    defs.append(q)
                 continue
             out = []
             for p in props:
@@ -485,11 +580,14 @@ class Exporter:
                 out.append(self.f.createIfcPropertySingleValue(
                     jstr(get(p, "name")) or "?", None, self.value(p, raw), None))
             if out:
-                ps = self.root("IfcPropertySet", Name=pset_name, HasProperties=out)
-                self.root("IfcRelDefinesByProperties", RelatedObjects=[product],
-                          RelatingPropertyDefinition=ps)
+                defs.append(self.root("IfcPropertySet", Name=pset_name, HasProperties=out))
+        return defs
 
-    def quantities(self, name, props, product):
+    def psets(self, obj, product):
+        for d in self.property_definitions(obj):
+            self.root("IfcRelDefinesByProperties", RelatedObjects=[product], RelatingPropertyDefinition=d)
+
+    def quantities(self, name, props):
         qs = []
         for p in props:
             raw = prop_value(p)
@@ -500,10 +598,7 @@ class Exporter:
             qcls, attr = spec
             qs.append(self.f.create_entity(qcls, Name=jstr(get(p, "name")) or "?",
                                            **{attr: int(raw) if attr == "CountValue" else float(raw)}))
-        if qs:
-            eq = self.root("IfcElementQuantity", Name=name, Quantities=qs)
-            self.root("IfcRelDefinesByProperties", RelatedObjects=[product],
-                      RelatingPropertyDefinition=eq)
+        return self.root("IfcElementQuantity", Name=name, Quantities=qs) if qs else None
 
     def material(self, el, product):
         mats = [m for m in jlist(prop_value(get(el, "material"))) if short_cls(m) == "SMaterial"]
@@ -515,24 +610,65 @@ class Exporter:
             self.materials[names] = ms[0] if len(ms) == 1 else self.f.createIfcMaterialList(ms)
         self.material_rels.setdefault(names, []).append(product)
 
+    TYPE_ALIASES = {"IFCWINDOWSTYLE": "IfcWindowType", "IFCDOORSTYLE": "IfcDoorType",
+                    "IFCWINDOWTYPE": "IfcWindowStyle", "IFCDOORTYPE": "IfcDoorStyle"}
+
+    def type_class(self, t, ifc_class):
+        """IFC type entity for Solibri type t (its own ifcType when valid in the schema)."""
+        candidates = [jstr(get(t, "ifcType")), self.TYPE_ALIASES.get((jstr(get(t, "ifcType")) or "").upper()),
+                      ifc_class + "Type", ifc_class + "Style"]
+        for c in candidates:
+            name = self.entity_name(c) if c else None
+            if name and not self.s.declaration_by_name(name).is_abstract():
+                return name
+        return None
+
     def type_object(self, el, product, ifc_class):
+        """Type of an occurrence. Solibri keeps the IFC type objects (with GlobalId and
+        property sets) and links them through el.type / SDefinesByType."""
         t = prop_value(get(el, "type"))
         if t is None:
             return
-        type_class = self.entity_name(ifc_class + "Type")
+        type_class = self.type_class(t, ifc_class)
         if type_class is None:
             return
         key = (id(t), type_class)
         if key not in self.types:
-            name = jstr(prop_value(get(t, "code")))
-            obj = self.root(type_class, Name=name, Description=jstr(prop_value(get(t, "description"))))
+            name = jstr(prop_value(get(t, "label"))) or jstr(prop_value(get(t, "code")))
+            obj = self.root(type_class, get(t, "uniqueId"), Name=name,
+                            Description=jstr(prop_value(get(t, "description"))))
+            tag = jstr(get(t, "bimToolId"))
+            if tag and hasattr(obj, "Tag"):
+                obj.Tag = tag
+            if hasattr(obj, "ElementType"):
+                obj.ElementType = jstr(prop_value(get(t, "elementType")))
             if hasattr(obj, "PredefinedType"):
+                pre = jstr(prop_value(get(t, "predefinedType")))
                 try:
-                    obj.PredefinedType = "NOTDEFINED"
+                    obj.PredefinedType = pre or "NOTDEFINED"
                 except Exception:  # noqa: BLE001
-                    pass
+                    try:
+                        obj.PredefinedType = "NOTDEFINED"
+                    except Exception:  # noqa: BLE001
+                        pass
+            for attr, default in (("ConstructionType", "NOTDEFINED"), ("OperationType", "NOTDEFINED"),
+                                  ("ParameterTakesPrecedence", False), ("Sizeable", False)):
+                if hasattr(obj, attr) and self._mandatory(type_class, attr) and getattr(obj, attr) is None:
+                    try:
+                        setattr(obj, attr, default)
+                    except Exception:  # noqa: BLE001
+                        pass
+            self.type_psets(t, obj)
             self.types[key] = obj
         self.type_rels.setdefault(key, []).append(product)
+
+    def type_psets(self, t, obj):
+        """Property sets of a type object go into its HasPropertySets (property sets only:
+        IFC2X3 does not allow quantities there)."""
+        sets = [d for d in self.property_definitions(t)
+                if d.is_a("IfcPropertySet") or self.schema != "IFC2X3"]
+        if sets:
+            obj.HasPropertySets = sets
 
     # -------------------------------------------------------------- products
     def product(self, obj, default_class, relative_to=None):
@@ -625,11 +761,45 @@ class Exporter:
                       RelatedElements=elements)
 
     # ------------------------------------------------------------------ run
+    SPATIAL_DEFAULTS = ("IfcSite", "IfcBuilding", "IfcBuildingStorey", "IfcSpace")
+
+    def _is_sub(self, name, *supers):
+        decl = self.s.declaration_by_name(name)
+        while decl is not None:
+            if decl.name() in supers:
+                return True
+            decl = decl.supertype()
+        return False
+
+    def is_spatial(self, obj):
+        name = self.entity_name(jstr(get(obj, "ifcType")) or "")
+        return bool(name) and self._is_sub(name, "IfcSpatialStructureElement", "IfcSpatialElement")
+
+    def _children(self, obj):
+        """(spatial children, other children) of a spatial object, via contains + decomposes."""
+        spatial, other = [], []
+        for kind in ("contains", "decomposes"):
+            for c in self.doc.related(kind, obj):
+                (spatial if self.is_spatial(c) else other).append(c)
+        return spatial, other
+
     def _count(self, obj, seen):
+        """Number of objects written for obj (spatial or element, with its parts)."""
         if id(obj) in seen:
             return 0
         seen.add(id(obj))
+        if self.is_spatial(obj):
+            spatial, other = self._children(obj)
+            return 1 + sum(self._count(c, seen) for c in spatial + other)
         return 1 + sum(self._count(p, seen) for p in self.doc.related("decomposes", obj))
+
+    def _openings_for(self, seen):
+        """Openings (SVoids owners) that cut one of the counted elements."""
+        out = []
+        for opening in self.doc.owners_of("voids"):
+            if id(opening) not in seen and any(id(w) in seen for w in self.doc.related("voids", opening)):
+                out.append(opening)
+        return out
 
     def _projects_by_model(self):
         """{id(SModel): [SProject]} - a project belongs to the submodel at the root of
@@ -676,38 +846,28 @@ class Exporter:
             if not projects:
                 self.log(f"  ! no project found for model {m.name}")
             for proj in projects:
-                n = 0
-                for site in self.doc.related("contains", proj):
-                    for b in self.doc.related("contains", site):
-                        for st in self.doc.related("contains", b):
-                            for e in self.doc.related("contains", st):
-                                n += self._count(e, seen)
-                plan.append((m, proj, n))
-        self._total = max(sum(p[2] for p in plan), 1)
+                seen.add(id(proj))
+                for c in self.doc.related("contains", proj) + self.doc.related("decomposes", proj):
+                    self._count(c, seen)
+                plan.append((m, proj))
+        openings = self._openings_for(seen)
+        self._total = max(len(seen) - len(plan) + len(openings), 1)
         self._done = 0
-        self.log(f"{self._total} elements to export")
+        self.log(f"{self._total} objects to export")
 
-        for m, proj, _n in plan:
+        self.written = {}  # id(Solibri object) -> IFC product
+        for m, proj in plan:
             self.log(f"Model {m.short_name or ''}: {m.name}")
-            site_objs = []
-            for site in self.doc.related("contains", proj):
-                s_ifc = self.product(site, "IfcSite")
-                site_objs.append(s_ifc)
+            sites = []
+            for site in self.doc.related("contains", proj) + self.doc.related("decomposes", proj):
+                s_ifc = self._spatial(site, 0)
+                if s_ifc is None:
+                    continue
+                sites.append(s_ifc)
                 self.model_info(m, proj, s_ifc)
-                b_objs = []
-                for b in self.doc.related("contains", site):
-                    b_ifc = self.product(b, "IfcBuilding")
-                    b_objs.append(b_ifc)
-                    st_objs = []
-                    for st in self.doc.related("contains", b):
-                        st_ifc = self.product(st, "IfcBuildingStorey")
-                        st_objs.append(st_ifc)
-                        seen = set()
-                        contained = [self._element(e, seen) for e in self.doc.related("contains", st)]
-                        self.contain(st_ifc, [c for c in contained if c is not None])
-                    self.aggregate(b_ifc, st_objs)
-                self.aggregate(s_ifc, b_objs)
-            self.aggregate(self.project, site_objs)
+            self.aggregate(self.project, sites)
+
+        self._write_openings(openings)
 
         for key, objs in self.material_rels.items():
             self.root("IfcRelAssociatesMaterial", RelatedObjects=objs,
@@ -738,19 +898,72 @@ class Exporter:
         self.root("IfcRelDefinesByProperties", RelatedObjects=[site], RelatingPropertyDefinition=ps)
         self.psets(proj, site)
 
-    def _element(self, obj, seen):
-        """Write an element and its decomposition; returns the IFC element."""
-        if id(obj) in seen:
-            return None
-        seen.add(id(obj))
-        prod = self.product(obj, "IfcBuildingElementProxy")
+    def _tick(self):
         self._done += 1
         if self.progress and self._done % 25 == 0:
             self.progress(min(0.98 * self._done / self._total, 0.98))
-        parts = [self._element(p, seen) for p in self.doc.related("decomposes", obj)]
+
+    def _spatial(self, obj, depth):
+        """Write a spatial element (site, building, storey, space, ...) and everything
+        below it: spatial children are aggregated, other elements contained."""
+        if id(obj) in self.written:
+            return None
+        default = self.SPATIAL_DEFAULTS[min(depth, len(self.SPATIAL_DEFAULTS) - 1)]
+        prod = self.product(obj, default)
+        self.written[id(obj)] = prod
+        self._tick()
+        spatial, other = self._children(obj)
+        if not self.is_spatial(obj):  # unexpected element at a spatial level
+            spatial, other = [], self.doc.related("decomposes", obj)
+        parts = [self._spatial(c, depth + 1) for c in spatial]
+        self.aggregate(prod, [p for p in parts if p is not None])
+        elements = [self._element(e) for e in other]
+        elements = [e for e in elements if e is not None]
+        if prod.is_a("IfcSpatialStructureElement") or prod.is_a("IfcSpatialElement"):
+            self.contain(prod, elements)
+        else:
+            self.aggregate(prod, elements)
+        return prod
+
+    def _element(self, obj):
+        """Write an element and its decomposition; returns the IFC element."""
+        if id(obj) in self.written:
+            return None
+        if self.is_spatial(obj):
+            return None  # handled by _spatial
+        prod = self.product(obj, "IfcBuildingElementProxy")
+        self.written[id(obj)] = prod
+        self._tick()
+        parts = [self._element(p) for p in self.doc.related("decomposes", obj)]
         self.aggregate(prod, [p for p in parts if p is not None])
         return prod
 
+    def _write_openings(self, openings):
+        """Openings with IfcRelVoidsElement (opening -> element it cuts) and
+        IfcRelFillsElement (window/door -> opening)."""
+        for o in openings:
+            walls = [self.written[id(w)] for w in self.doc.related("voids", o) if id(w) in self.written]
+            walls = [w for w in walls if w.is_a("IfcElement")]
+            if not walls:
+                continue
+            cls_name = self.entity_name(jstr(get(o, "ifcType")) or "")
+            if cls_name is None or not self._is_sub(cls_name, "IfcFeatureElementSubtraction"):
+                self.warn("opening-cls", "opening with a non-opening class skipped")
+                continue
+            prod = self.product(o, "IfcOpeningElement")
+            self.written[id(o)] = prod
+            self._tick()
+            self.root("IfcRelVoidsElement", RelatingBuildingElement=walls[0], RelatedOpeningElement=prod)
+            if len(walls) > 1:
+                self.warn("opening-multi", "opening voids several elements - linked to the first only")
+        for filler in self.doc.owners_of("fills"):
+            el = self.written.get(id(filler))
+            if el is None or not el.is_a("IfcElement"):
+                continue
+            for o in self.doc.related("fills", filler):
+                op = self.written.get(id(o))
+                if op is not None and op.is_a("IfcOpeningElement"):
+                    self.root("IfcRelFillsElement", RelatingOpeningElement=op, RelatedBuildingElement=el)
 
 def export_models(models, out_path, schema="IFC4", log=print, progress=None, project_name=None):
     """Export SMC submodels (from smc_java.read_java_smc) to one IFC file."""

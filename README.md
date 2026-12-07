@@ -44,13 +44,20 @@ python app.py
 
 From the SMC data, per selected model:
 
-- spatial structure: project → site → building → storey, with the original GlobalIds;
-- every element (precast parts, assemblies, reinforcing bars, proxies, ...) with its
-  IFC class, name, tag, object type, predefined type and decomposition;
-- property sets, base quantities, materials, types and colours;
-- geometry: extrusions (rectangle, circle, L-shaped, stepped and free-form profiles),
-  bars swept along their bending shape, cut-outs (half-space clippings) and
-  boundary representations.
+- spatial structure: project → site → building → storey → space (and any other
+  spatial element), with the original GlobalIds;
+- every element (walls, slabs, beams, columns, windows, doors, precast parts,
+  assemblies, reinforcing bars, furniture, MEP parts, proxies, ...) with its IFC
+  class, name, tag, object type, predefined type and decomposition;
+- openings, with the element they cut (`IfcRelVoidsElement`) and the window or
+  door that fills them (`IfcRelFillsElement`);
+- property sets, base quantities, materials and colours;
+- the original type objects (`IfcWallType`, `IfcWindowType`/`IfcWindowStyle`, ...)
+  with their GlobalIds and property sets;
+- geometry: extrusions (rectangle, circle, I, L, angle, trapezium, rectangular and
+  circular hollow, stepped and free-form profiles), bars swept along their bending
+  shape, mapped (repeated) geometry, multi-part geometry, cut-outs (half-space
+  clippings) and boundary representations.
 
 All selected models are placed under one `IfcProject` named after the SMC file.
 Each model's site gets a property set **SMC Model** (name, code, category, original
@@ -72,14 +79,15 @@ comes from.
 
 ## Limitations
 
-- **The SMC format is not publicly documented.** The reader was built from a
-  Solibri Office SMC sample. If another Solibri version gives no models, missing
+- **The SMC format is not publicly documented.** The reader was built from
+  Solibri Office SMC samples. If another Solibri version gives no models, missing
   elements or wrong geometry, click **Inspect SMC** and share the report.
 - The geometry is rebuilt from Solibri's own representation. It matches the
   model shape, but is not always written with the same IFC entities as the
   original IFC (e.g. a profile may become a polyline profile).
-- Geometry types that did not occur in the sample are skipped and reported in the
-  log.
+- Geometry types that did not occur in the samples are written from Solibri's
+  stored triangle mesh when there is one, otherwise skipped; both are reported in
+  the log.
 - Rotation editing in the GUI is about the Z axis only. Full 3D placements read
   from the SMC are applied as-is.
 - A model with more than one category is listed under its first category.

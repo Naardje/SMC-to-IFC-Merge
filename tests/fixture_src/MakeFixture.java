@@ -94,6 +94,49 @@ public class MakeFixture {
         rels.add(new SContains(building, storey));
         rels.add(new SContains(storey, plate));
         rels.add(new SDecomposes(plate, bar));
+        if (prefix.equals("AA")) rels.addAll(walls(storey, prefix));
+        return rels;
+    }
+
+    /** wall (typed) with an opening filled by a window, and a space under the storey.
+     *  The wall and opening solids are placed by the geometry's own matrix. */
+    static List<Object> walls(SBuildingStorey storey, String prefix) {
+        List<Object> rels = new ArrayList<>();
+        // 4000 x 200 x 3000 wall at x = 10000 .. 14000, y = 0 .. 200
+        SWall wall = el(new SWall(), prefix + "WALL0000000000000", "IfcWall", "Wall",
+            new CoordinateSystem(null, storey.coordinateSystem));
+        Extrusion we = extrusion(profile(7, new double[]{1,0,0,2000, 0,1,0,100, 0,0,1,0, 0,0,0,1}, 4000.0, 200.0),
+            new Point(0, 0, 0), new Point(0, 0, 3000));
+        we.origin = new ObjectProperty(null, wall.coordinateSystem);
+        we.matrix = new double[]{1,0,0,10000, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        wall.children.add(we);
+        SWallType type = new SWallType();
+        type.uniqueId = (prefix + "WALLTYPE0000000000000000").substring(0, 22);
+        type.ifcType = "IfcWallType";
+        type.code = "WT1";
+        PropertySet tps = new PropertySet(null);
+        PropertySet common = new PropertySet("Pset_WallCommon");
+        common.propertyList.add(new StringProperty("Reference", "WT-ref"));
+        tps.propertyList.add(common);
+        type.extensionPropertySupport = tps;
+        wall.type = new ObjectProperty(null, type);
+        // 1000 x 2000 opening through the wall at x = 11000 .. 12000, z = 0 .. 2000
+        SOpening opening = el(new SOpening(), prefix + "OPENING0000000000", "IfcOpeningElement", "Opening",
+            new CoordinateSystem(null, storey.coordinateSystem));
+        Extrusion oe = extrusion(profile(7, new double[]{1,0,0,500, 0,1,0,1000, 0,0,1,0, 0,0,0,1}, 1000.0, 2000.0),
+            new Point(0, 0, 0), new Point(0, 0, 200));
+        oe.origin = new ObjectProperty(null, opening.coordinateSystem);
+        oe.matrix = new double[]{1,0,0,11000, 0,0,-1,200, 0,1,0,0, 0,0,0,1};  // local z -> -y
+        opening.children.add(oe);
+        SWindow window = el(new SWindow(), prefix + "WINDOW00000000000", "IfcWindow", "Window",
+            new CoordinateSystem(null, storey.coordinateSystem));
+        SSpace space = el(new SSpace(), prefix + "SPACE000000000000", "IfcSpace", "Room",
+            new CoordinateSystem(null, storey.coordinateSystem));
+        rels.add(new SContains(storey, wall, window));
+        rels.add(new SVoids(opening, wall));
+        rels.add(new SFills(window, opening));
+        rels.add(new SDefinesByType(type, wall));
+        rels.add(new SDecomposes(storey, space));
         return rels;
     }
 

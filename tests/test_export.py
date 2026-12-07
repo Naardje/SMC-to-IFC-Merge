@@ -74,3 +74,47 @@ def test_model_info_on_site(tmp_path):
     site = f.by_type("IfcSite")[0]
     info = ue.get_psets(site)["SMC Model"]
     assert info["Code"] == "A" and info["Category"] == "Cat2" and info["Name"] == "Arch"
+
+
+def world_bbox(el, openings=True):
+    st = ifcopenshell.geom.settings()
+    st.set("use-world-coords", True)
+    st.set("disable-opening-subtractions", not openings)
+    v = np.array(ifcopenshell.geom.create_shape(st, el).geometry.verts).reshape(-1, 3) * 1000
+    return v.min(axis=0), v.max(axis=0)
+
+
+@pytest.mark.parametrize("schema", ["IFC4", "IFC2X3"])
+def test_openings_types_spaces(tmp_path, schema):
+    models = [m for m in read_smc(FIXTURE) if m.short_name == "A"]
+    out = tmp_path / "out.ifc"
+    export_models(models, str(out), schema=schema, log=lambda *_: None)
+    f = ifcopenshell.open(str(out))
+    wall = f.by_guid("AAWALL0000000000000000")
+    opening = f.by_guid("AAOPENING0000000000000")
+    window = f.by_guid("AAWINDOW00000000000000")
+
+    # geometry placed by its own matrix: wall at x = 10000..14000 (+ model move 500000, 400000)
+    lo, hi = world_bbox(wall, openings=False)
+    assert np.allclose(lo, [510000, 400000, 0], atol=1e-3)
+    assert np.allclose(hi, [514000, 400200, 3000], atol=1e-3)
+    lo, hi = world_bbox(opening)
+    assert np.allclose(lo, [511000, 400000, 0], atol=1e-3)
+    assert np.allclose(hi, [512000, 400200, 2000], atol=1e-3)
+
+    # opening cuts the wall and is filled by the window
+    assert [r.RelatedOpeningElement for r in wall.HasOpenings] == [opening]
+    assert [r.RelatedBuildingElement for r in opening.HasFillings] == [window]
+    assert volume(wall) == pytest.approx(4000 * 200 * 3000 - 1000 * 2000 * 200, rel=1e-4)
+
+    # the original type object, with its GlobalId and property set
+    wtype = ue.get_type(wall)
+    assert wtype.is_a("IfcWallType") and wtype.GlobalId == "AAWALLTYPE000000000000"
+    assert wtype.Name == "WT1"
+    assert ue.get_psets(wtype)["Pset_WallCommon"]["Reference"] == "WT-ref"
+
+    # space aggregated under the storey, wall and window contained in it
+    space = f.by_guid("AASPACE000000000000000")
+    storey = ue.get_aggregate(space)
+    assert storey.is_a("IfcBuildingStorey")
+    assert ue.get_container(wall) == storey and ue.get_container(window) == storey

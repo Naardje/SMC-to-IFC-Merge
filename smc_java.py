@@ -36,9 +36,13 @@ SMODEL = "com.solibri.sae.solibri.construction.SModel"
 GEOM_PKG = "com.solibri.sae.geometry."
 # relation objects we index (by their 'parent' = owning object)
 RELATIONS = {
-    "com.solibri.sae.solibri.SContains": "contains",
-    "com.solibri.sae.solibri.SDecomposes": "decomposes",
-    "com.solibri.sae.solibri.SHasGeometry": "geometry",
+    "com.solibri.sae.solibri.SContains": "contains",        # spatial element -> children
+    "com.solibri.sae.solibri.SDecomposes": "decomposes",    # whole -> parts
+    "com.solibri.sae.solibri.SHasGeometry": "geometry",     # object -> geometry items
+    "com.solibri.sae.solibri.SVoids": "voids",              # opening -> voided element
+    "com.solibri.sae.solibri.SPartiallyVoids": "voids",     # (recess) idem
+    "com.solibri.sae.solibri.SFills": "fills",              # door/window -> opening
+    "com.solibri.sae.solibri.SDefinesByType": "types",      # type object -> occurrences
 }
 IS_MAPPED_BY = GEOM_PKG + "IsMappedBy"
 MM_TO_M = 0.001
