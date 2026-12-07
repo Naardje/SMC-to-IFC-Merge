@@ -4,7 +4,16 @@ A small desktop tool that opens a Solibri `.smc` file, shows its submodels in a
 tree, lets you tick the ones you want and exports them as **one merged IFC**.
 Each model's position in Solibri is applied as its new position in the IFC.
 
-## Install
+## Download
+
+**[⬇ Download the latest version (ZIP)](https://github.com/Naardje/SMC-to-IFC-Merge/archive/refs/heads/main.zip)**
+
+Unzip it, then double-click **`start.bat`** (Windows). On first run it installs the
+required Python packages; after that it just opens the app.
+Python 3.10+ must be installed ([python.org](https://www.python.org/downloads/),
+tick *Add python.exe to PATH* during setup).
+
+## Install (manual)
 
 Needs Python 3.10+ (tkinter is included with the standard Windows/macOS installers).
 
