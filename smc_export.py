@@ -37,9 +37,11 @@ PROFILE_RECTANGLE = 7   # params: XDim, YDim
 PROFILE_CIRCLE = 10     # params: Radius
 PROFILE_STEPPED = 16    # params: YDim, XDim, TopXDim, LeftHeight, RightHeight, ..., TopXOffset (index 9)
 PROFILE_L = 17          # params: YDim, XDim, LegXDim, LegYDim
-# orientation of the L-shaped / stepped outlines: (mirror x, mirror y, swap heights)
+# orientation of the L-shaped / stepped outlines: (mirror x, mirror y, swap heights).
+# Determined on a sample project: these are the only orientations for which the
+# precast slabs of every storey fit together without overlapping.
 L_VARIANT = (False, False, False)
-STEPPED_VARIANT = (False, False, False)
+STEPPED_VARIANT = (False, True, False)
 
 SKIP_PSETS = {"Ifc Dimensions", "Additional Data"}  # Solibri-derived, written as attributes
 QUANTITY_PSETS = {"BaseQuantities"}
