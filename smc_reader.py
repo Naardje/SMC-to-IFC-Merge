@@ -75,11 +75,15 @@ class SmcModel:
     categories: list[str] = field(default_factory=list)
     schema: str | None = None
     ifc_header_name: str | None = None
+    doc: object = field(default=None, repr=False, compare=False)  # SmcDocument (Java SMC)
+    smodel: object = field(default=None, repr=False, compare=False)  # its SModel object
 
     @property
     def source_label(self):
         if self.external_path:
             return self.external_path
+        if self.smodel is not None:
+            return "in SMC"
         if self.entry:
             return f"in SMC: {self.entry}"
         return "(not found - choose IFC)"
@@ -231,12 +235,12 @@ def _xml_name(el):
 # --------------------------------------------------------------------------- #
 #  public API
 # --------------------------------------------------------------------------- #
-def read_smc(path: str, log=None) -> list[SmcModel]:
+def read_smc(path: str, log=None, progress=None) -> list[SmcModel]:
     from smc_java import is_java_smc, read_java_smc
 
     entry = is_java_smc(path)
     if entry is not None:
-        return read_java_smc(path, entry, SmcModel, log=log)
+        return read_java_smc(path, entry, SmcModel, log=log, progress=progress)
     return _read_zip_smc(path)
 
 
