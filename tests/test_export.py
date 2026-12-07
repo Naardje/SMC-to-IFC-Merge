@@ -64,3 +64,13 @@ def test_export_fixture(tmp_path, schema):
     assert q["NetArea"] == pytest.approx(2.0)
     # plate is in the storey
     assert ue.get_container(plates["AA"]).is_a("IfcBuildingStorey")
+
+
+def test_model_info_on_site(tmp_path):
+    models = [m for m in read_smc(FIXTURE) if m.short_name == "A"]
+    out = tmp_path / "out.ifc"
+    export_models(models, str(out), log=lambda *_: None)
+    f = ifcopenshell.open(str(out))
+    site = f.by_type("IfcSite")[0]
+    info = ue.get_psets(site)["SMC Model"]
+    assert info["Code"] == "A" and info["Category"] == "Cat2" and info["Name"] == "Arch"

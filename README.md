@@ -53,6 +53,9 @@ From the SMC data, per selected model:
   boundary representations.
 
 All selected models are placed under one `IfcProject` named after the SMC file.
+Each model's site gets a property set **SMC Model** (name, code, category, original
+IFC file) plus the original file's header data, so you can see where every part
+comes from.
 
 ## How it works
 

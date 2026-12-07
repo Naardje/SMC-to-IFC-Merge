@@ -693,6 +693,7 @@ class Exporter:
             for site in self.doc.related("contains", proj):
                 s_ifc = self.product(site, "IfcSite")
                 site_objs.append(s_ifc)
+                self.model_info(m, proj, s_ifc)
                 b_objs = []
                 for b in self.doc.related("contains", site):
                     b_ifc = self.product(b, "IfcBuilding")
@@ -724,6 +725,18 @@ class Exporter:
             if n > 1:
                 self.log(f"  ({key}: {n} times)")
         self.log("Done.")
+
+    def model_info(self, m, proj, site):
+        """The source model's identity and file header (stored on its SProject in the
+        SMC) as property sets on the model's site, since the projects are merged."""
+        info = [("Name", m.name), ("Code", m.short_name), ("Category", ", ".join(m.categories)),
+                ("OriginalFile", m.original_path), ("ProjectName", jstr(prop_value(get(proj, "label")))),
+                ("ProjectGlobalId", jstr(get(proj, "uniqueId")))]
+        props = [self.f.createIfcPropertySingleValue(k, None, self.f.create_entity("IfcLabel", str(v)), None)
+                 for k, v in info if v]
+        ps = self.root("IfcPropertySet", Name="SMC Model", HasProperties=props)
+        self.root("IfcRelDefinesByProperties", RelatedObjects=[site], RelatingPropertyDefinition=ps)
+        self.psets(proj, site)
 
     def _element(self, obj, seen):
         """Write an element and its decomposition; returns the IFC element."""
